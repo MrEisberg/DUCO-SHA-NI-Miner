@@ -1,0 +1,64 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build + self-test (Linux x86-64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libcurl headers
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+      - name: Build (portable flags, no -march=native)
+        run: make CFLAGS="-O3 -Wall -Wextra -std=c11 -msha -mavx2 -msse4.1 -pthread"
+      - name: Self-test (skipped if runner lacks SHA-NI/AVX2)
+        run: |
+          if grep -qw sha_ni /proc/cpuinfo && grep -qw avx2 /proc/cpuinfo; then
+            ./duco-shani-miner --test
+          else
+            echo "Runner CPU lacks sha_ni/avx2, skipping self-test"
+          fi
+      - name: Package tarball
+        run: |
+          mkdir -p dist/duco-shani-miner
+          cp duco-shani-miner README.md LICENSE dist/duco-shani-miner/
+          tar -czf dist/duco-shani-miner-linux-x86_64.tar.gz -C dist duco-shani-miner
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duco-shani-miner-linux-x86_64
+          path: dist/duco-shani-miner-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        working-directory: artifacts
+        run: sha256sum duco-shani-miner-linux-x86_64.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "DUCO-SHA-NI-Miner ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            artifacts/duco-shani-miner-linux-x86_64.tar.gz artifacts/SHA256SUMS.txt
